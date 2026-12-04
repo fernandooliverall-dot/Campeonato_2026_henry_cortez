@@ -1,5 +1,5 @@
 import os, sqlite3, json, uuid
-from flask import Flask, request, jsonify, send_from_directory, session
+from flask import Flask, request, jsonify, send_from_directory, session, Response
 B = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(B, 'data', 'campeonato.db'); UP = os.path.join(B, 'uploads')
 os.makedirs(os.path.dirname(DB), exist_ok=True); os.makedirs(UP, exist_ok=True)
@@ -8,6 +8,7 @@ app.secret_key = os.environ.get('SECRET_KEY', 'cambia-esta-clave-secreta')
 PWD = os.environ.get('ADMIN_PASSWORD', 'admin1234')   # CAMBIAR en el servidor
 SCHEMA = """
 create table if not exists settings(k text primary key, v text);
+create table if not exists files(name text primary key, mime text, data blob);
 create table if not exists championships(id integer primary key, name text, sub text, bases text, apertura text);
 create table if not exists teams(champ_id integer, id integer, n text);
 create table if not exists players(id integer primary key autoincrement, champ_id integer, n text, a text, b text, lp text, tel text, ci text, pr text, dp text, tm integer, num text, img text);
@@ -69,7 +70,16 @@ def admin(): return bool(session.get('admin'))
 @app.route('/')
 def index(): return send_from_directory(os.path.join(B, 'static'), 'index.html')
 @app.route('/uploads/<path:f>')
-def uploads(f): return send_from_directory(UP, f)
+def uploads(f):
+    if os.path.isfile(os.path.join(UP, f)): return send_from_directory(UP, f)
+    x = db().execute('select mime,data from files where name=?', (f,)).fetchone()
+    if not x: return ('', 404)
+    return Response(x['data'], mimetype=x['mime'] or 'application/octet-stream', headers={'Cache-Control': 'public, max-age=86400'})
+@app.route('/api/backup')
+def backup():
+    if not admin(): return jsonify(ok=False), 401
+    from flask import send_file
+    return send_file(DB, as_attachment=True, download_name='campeonato.db')
 @app.route('/api/state')
 def state(): return jsonify(get_state(admin()))
 @app.route('/api/me')
@@ -82,12 +92,17 @@ def login():
 @app.route('/api/save', methods=['POST'])
 def save():
     if not admin(): return jsonify(ok=False), 401
-    save_state(request.get_json(force=True)); return jsonify(ok=True)
+    d = request.get_json(force=True)
+    if not d.get('champs') or d['champs'][0].get('name') == 'Cargando…': return jsonify(ok=False, error='Datos incompletos'), 400   # evita borrar la base por error
+    import shutil; shutil.copyfile(DB, os.path.join(os.path.dirname(DB), 'respaldo_anterior.db'))   # copia del estado previo
+    save_state(d); return jsonify(ok=True)
 @app.route('/api/upload', methods=['POST'])
 def upload():
     if not admin(): return jsonify(ok=False), 401
     f = request.files['f']; ext = os.path.splitext(f.filename)[1].lower()
     if ext not in ('.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.mov'): return jsonify(ok=False), 400
-    n = uuid.uuid4().hex + ext; f.save(os.path.join(UP, n)); return jsonify(ok=True, url='/uploads/' + n)
+    n = uuid.uuid4().hex + ext
+    with db() as c: c.execute('insert into files values(?,?,?)', (n, f.mimetype, f.read()))
+    return jsonify(ok=True, url='/uploads/' + n)
 app.config['MAX_CONTENT_LENGTH'] = 50 * 1024 * 1024
 if __name__ == '__main__': app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
