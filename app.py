@@ -4,8 +4,11 @@ from urllib.parse import urlparse
 import psycopg2, psycopg2.extras
 from flask import Flask, request, jsonify, send_from_directory, session, Response
 B = os.path.dirname(os.path.abspath(__file__)); UP = os.path.join(B, 'uploads'); os.makedirs(UP, exist_ok=True)
-DATABASE_URL = os.environ.get('DATABASE_URL')   # cadena de conexión de Neon (postgresql://...neon.tech/neondb?sslmode=require)
-if not DATABASE_URL: raise RuntimeError('Falta la variable de entorno DATABASE_URL con la cadena de conexión de Neon')
+import re
+RAW_URL = os.environ.get('DATABASE_URL', '')   # cadena de conexión de Neon (postgresql://...neon.tech/neondb?sslmode=require)
+_m = re.search(r"postgres(?:ql)?://[^\s'\"]+", RAW_URL)   # limpia errores al pegar: comillas, espacios, 'psql' delante...
+DATABASE_URL = _m.group(0) if _m else ''
+if DATABASE_URL and 'neon.tech' in DATABASE_URL and 'sslmode' not in DATABASE_URL: DATABASE_URL += ('&' if '?' in DATABASE_URL else '?') + 'sslmode=require'
 app = Flask(__name__, static_folder=None)
 app.secret_key = os.environ.get('SECRET_KEY', 'cambia-esta-clave-secreta')
 PWD = os.environ.get('ADMIN_PASSWORD', 'admin1234')   # CAMBIAR en el servidor
@@ -85,6 +88,12 @@ def init():
     with cx() as c:
         q(c, 'select pg_advisory_xact_lock(4242)')   # evita que dos procesos creen/siembren a la vez
         q(c, SCHEMA)
+        # si en Neon ya existían tablas de una versión anterior, agrega las columnas que falten (sin borrar datos)
+        COLS = {'settings': 'k text,v text', 'files': 'name text,mime text,data bytea', 'championships': 'name text,sub text,bases text,apertura text',
+                'teams': 'champ_id integer,id integer,n text', 'players': 'champ_id integer,n text,a text,b text,lp text,tel text,ci text,pr text,dp text,tm integer,num text,img text',
+                'matches': 'champ_id integer,j integer,d text,t text,h integer,a integer,gh integer,ga integer,f integer', 'cards': 'match_id integer,p text,tm integer,k text,n text',
+                'scorers': 'champ_id integer,n text,tm integer,g integer,d text', 'gallery': 'champ_id integer,u text,y text,m integer,e text,v integer,t text'}
+        q(c, ';'.join('alter table %s add column if not exists %s' % (t, col) for t, cs in COLS.items() for col in cs.split(',')))
         if q(c, 'select count(*) n from championships').fetchone()['n'] == 0:
             p = os.path.join(B, 'seed.json')
             if os.path.exists(p): _save(c, json.load(open(p, encoding='utf-8')))
@@ -97,22 +106,31 @@ def ensure():
         if not _ready: init(); _ready = True
 @app.before_request
 def _antes():
-    if request.path.startswith(('/api', '/uploads')): ensure()
+    if request.path.startswith(('/api', '/uploads')) and request.path not in ('/api/login', '/api/me', '/api/salud'): ensure()
 @app.errorhandler(Exception)
 def _err(e):
     from werkzeug.exceptions import HTTPException
     if isinstance(e, HTTPException): return e
     logging.exception('Error en %s', request.path)
     return jsonify(ok=False, error='Error del servidor al usar la base de datos'), 500
+def limpia(t):
+    u = urlparse(DATABASE_URL)
+    for x in filter(None, [DATABASE_URL, u.password]): t = t.replace(x, '***')
+    return t[:400]
 @app.route('/api/salud')
 def salud():
-    t = time.time()
+    t = time.time(); u = urlparse(DATABASE_URL)
+    cfg = {'DATABASE_URL_definida': bool(RAW_URL.strip()), 'formato_postgresql_valido': bool(DATABASE_URL), 'tiene_usuario': bool(u.username),
+           'tiene_clave': bool(u.password), 'tiene_servidor': bool(u.hostname), 'es_neon': 'neon.tech' in (u.hostname or ''), 'tiene_sslmode': 'sslmode' in DATABASE_URL}
     try:
         ensure()
         with cx() as c: q(c, 'select 1')
-        return jsonify(servidor='ok', base_de_datos='ok', ms=int((time.time() - t) * 1000))
+        return jsonify(servidor='ok', base_de_datos='ok', ms=int((time.time() - t) * 1000), configuracion=cfg)
     except Exception as e:
-        logging.exception('salud'); return jsonify(servidor='ok', base_de_datos='ERROR', tipo=type(e).__name__), 500
+        logging.exception('salud')
+        out = dict(servidor='ok', base_de_datos='ERROR', tipo=type(e).__name__, configuracion=cfg)
+        if admin(): out['detalle'] = limpia(str(e))   # el detalle solo lo ve el administrador
+        return jsonify(out), 500
 def admin(): return bool(session.get('admin'))
 def valid(d): return bool(d.get('champs')) and d['champs'][0].get('name') != 'Cargando…'
 @app.route('/')
