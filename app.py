@@ -32,39 +32,51 @@ def q(c, sql, *a):
     cur = c.cursor(cursor_factory=psycopg2.extras.RealDictCursor); cur.execute(sql, a); return cur
 def rows(c, sql, *a): return [dict(r) for r in q(c, sql, *a).fetchall()]
 def get_state(admin):
-    with cx() as c:
+    with cx() as c:   # pocas consultas grandes (no una por partido): mucho más rápido con una base remota
         h = q(c, "select v from settings where k='hero'").fetchone()
-        s = {'hero': h['v'] if h else '', 'champs': []}
-        for ch in rows(c, 'select * from championships order by id'):
-            i = ch['id']
-            ms = rows(c, 'select * from matches where champ_id=%s order by id', i)
-            for m in ms:
-                mid = m.pop('id'); m.pop('champ_id'); m['f'] = bool(m['f'])
-                m['cards'] = rows(c, 'select p,tm,k,n from cards where match_id=%s order by id', mid)
-            pl = rows(c, 'select n,a,b,lp,tel,ci,pr,dp,tm,num,img from players where champ_id=%s order by id', i)
-            if not admin:
-                for p in pl: p['tel'] = ''
-            gl = rows(c, 'select u,y,m,e,v,t from gallery where champ_id=%s order by id', i)
-            for g in gl: g['v'] = bool(g['v'])
-            s['champs'].append({'name': ch['name'], 'sub': ch['sub'], 'bases': ch['bases'], 'apertura': json.loads(ch['apertura']) if ch['apertura'] else None,
-                'teams': rows(c, 'select id,n from teams where champ_id=%s order by id', i), 'players': pl, 'matches': ms,
-                'scorers': rows(c, 'select n,tm,g,d from scorers where champ_id=%s order by id', i), 'gallery': gl})
+        chs = rows(c, 'select * from championships order by id')
+        M = rows(c, 'select * from matches order by id'); CD = rows(c, 'select match_id,p,tm,k,n from cards order by id')
+        P = rows(c, 'select champ_id,n,a,b,lp,tel,ci,pr,dp,tm,num,img from players order by id'); TM = rows(c, 'select champ_id,id,n from teams order by id')
+        SC = rows(c, 'select champ_id,n,tm,g,d from scorers order by id'); G = rows(c, 'select champ_id,u,y,m,e,v,t from gallery order by id')
+    cards = {}
+    for k in CD: cards.setdefault(k.pop('match_id'), []).append(k)
+    def of(L, i):
+        out = []
+        for r in L:
+            if r['champ_id'] == i: r = dict(r); r.pop('champ_id'); out.append(r)
+        return out
+    s = {'hero': h['v'] if h else '', 'champs': []}
+    for ch in chs:
+        i = ch['id']; ms = []
+        for m in M:
+            if m['champ_id'] == i:
+                m = dict(m); mid = m.pop('id'); m.pop('champ_id'); m['f'] = bool(m['f']); m['cards'] = cards.get(mid, []); ms.append(m)
+        pl = of(P, i)
+        if not admin:
+            for p in pl: p['tel'] = ''
+        gl = of(G, i)
+        for g in gl: g['v'] = bool(g['v'])
+        s['champs'].append({'name': ch['name'], 'sub': ch['sub'], 'bases': ch['bases'], 'apertura': json.loads(ch['apertura']) if ch['apertura'] else None,
+            'teams': of(TM, i), 'players': pl, 'matches': ms, 'scorers': of(SC, i), 'gallery': gl})
     return s
+def ins(c, table, cols, data):
+    if data: psycopg2.extras.execute_values(c.cursor(), 'insert into %s(%s) values %%s' % (table, cols), data, page_size=2000)
 def _save(c, s):
-    for t in ['cards', 'matches', 'players', 'teams', 'scorers', 'gallery', 'championships']: q(c, 'delete from ' + t)
+    q(c, 'delete from cards; delete from matches; delete from players; delete from teams; delete from scorers; delete from gallery; delete from championships')
     q(c, "insert into settings values('hero',%s) on conflict(k) do update set v=excluded.v", s.get('hero', ''))
+    CH, TM, PL, MA, CA, SC, GA = [], [], [], [], [], [], []; mid = 0
     for k, ch in enumerate(s['champs'], 1):
-        q(c, 'insert into championships(id,name,sub,bases,apertura) values(%s,%s,%s,%s,%s)', k, ch['name'], ch.get('sub', ''), ch.get('bases', ''), json.dumps(ch['apertura']) if ch.get('apertura') else None)
-        for t in ch['teams']: q(c, 'insert into teams values(%s,%s,%s)', k, t['id'], t['n'])
-        for p in ch['players']:
-            q(c, 'insert into players(champ_id,n,a,b,lp,tel,ci,pr,dp,tm,num,img) values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
-              k, p.get('n'), p.get('a', ''), p.get('b', ''), p.get('lp', ''), p.get('tel', ''), p.get('ci', ''), p.get('pr', ''), p.get('dp', ''), p.get('tm'), str(p.get('num', '')), p.get('img', ''))
+        CH.append((k, ch['name'], ch.get('sub', ''), ch.get('bases', ''), json.dumps(ch['apertura']) if ch.get('apertura') else None))
+        TM += [(k, t['id'], t['n']) for t in ch['teams']]
+        PL += [(k, p.get('n'), p.get('a', ''), p.get('b', ''), p.get('lp', ''), p.get('tel', ''), p.get('ci', ''), p.get('pr', ''), p.get('dp', ''), p.get('tm'), str(p.get('num', '')), p.get('img', '')) for p in ch['players']]
         for m in ch['matches']:
-            mid = q(c, 'insert into matches(champ_id,j,d,t,h,a,gh,ga,f) values(%s,%s,%s,%s,%s,%s,%s,%s,%s) returning id',
-                    k, m['j'], m['d'], m['t'], m['h'], m['a'], m.get('gh'), m.get('ga'), 1 if m.get('f') else 0).fetchone()['id']
-            for cd in m.get('cards', []): q(c, 'insert into cards(match_id,p,tm,k,n) values(%s,%s,%s,%s,%s)', mid, cd['p'], cd['tm'], cd['k'], cd.get('n', ''))
-        for g in ch['scorers']: q(c, 'insert into scorers(champ_id,n,tm,g,d) values(%s,%s,%s,%s,%s)', k, g['n'], g['tm'], g['g'], g.get('d') or '')
-        for g in ch['gallery']: q(c, 'insert into gallery(champ_id,u,y,m,e,v,t) values(%s,%s,%s,%s,%s,%s,%s)', k, g['u'], g.get('y', ''), g.get('m'), g.get('e', ''), 1 if g.get('v') else 0, g.get('t', ''))
+            mid += 1; MA.append((mid, k, m['j'], m['d'], m['t'], m['h'], m['a'], m.get('gh'), m.get('ga'), 1 if m.get('f') else 0))
+            CA += [(mid, cd['p'], cd['tm'], cd['k'], cd.get('n', '')) for cd in m.get('cards', [])]
+        SC += [(k, g['n'], g['tm'], g['g'], g.get('d') or '') for g in ch['scorers']]
+        GA += [(k, g['u'], g.get('y', ''), g.get('m'), g.get('e', ''), 1 if g.get('v') else 0, g.get('t', '')) for g in ch['gallery']]
+    ins(c, 'championships', 'id,name,sub,bases,apertura', CH); ins(c, 'teams', 'champ_id,id,n', TM)
+    ins(c, 'players', 'champ_id,n,a,b,lp,tel,ci,pr,dp,tm,num,img', PL); ins(c, 'matches', 'id,champ_id,j,d,t,h,a,gh,ga,f', MA)
+    ins(c, 'cards', 'match_id,p,tm,k,n', CA); ins(c, 'scorers', 'champ_id,n,tm,g,d', SC); ins(c, 'gallery', 'champ_id,u,y,m,e,v,t', GA)
     q(c, "insert into settings values('ultimo_guardado',%s) on conflict(k) do update set v=excluded.v", datetime.datetime.now(datetime.timezone.utc).isoformat())
 def save_state(s, c=None):
     if c is not None: return _save(c, s)
@@ -76,7 +88,31 @@ def init():
         if q(c, 'select count(*) n from championships').fetchone()['n'] == 0:
             p = os.path.join(B, 'seed.json')
             if os.path.exists(p): _save(c, json.load(open(p, encoding='utf-8')))
-init()
+import threading, time, logging
+_ready = False; _lk = threading.Lock()
+def ensure():
+    global _ready
+    if _ready: return
+    with _lk:
+        if not _ready: init(); _ready = True
+@app.before_request
+def _antes():
+    if request.path.startswith(('/api', '/uploads')): ensure()
+@app.errorhandler(Exception)
+def _err(e):
+    from werkzeug.exceptions import HTTPException
+    if isinstance(e, HTTPException): return e
+    logging.exception('Error en %s', request.path)
+    return jsonify(ok=False, error='Error del servidor al usar la base de datos'), 500
+@app.route('/api/salud')
+def salud():
+    t = time.time()
+    try:
+        ensure()
+        with cx() as c: q(c, 'select 1')
+        return jsonify(servidor='ok', base_de_datos='ok', ms=int((time.time() - t) * 1000))
+    except Exception as e:
+        logging.exception('salud'); return jsonify(servidor='ok', base_de_datos='ERROR', tipo=type(e).__name__), 500
 def admin(): return bool(session.get('admin'))
 def valid(d): return bool(d.get('champs')) and d['champs'][0].get('name') != 'Cargando…'
 @app.route('/')
