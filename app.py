@@ -15,7 +15,7 @@ PWD = os.environ.get('ADMIN_PASSWORD', 'admin1234')   # CAMBIAR en el servidor
 SCHEMA = """
 create table if not exists settings(k text primary key, v text);
 create table if not exists files(name text primary key, mime text, data bytea);
-create table if not exists championships(id integer primary key, name text, sub text, bases text, apertura text);
+create table if not exists championships(id integer primary key, name text, sub text, bases text, apertura text, avisos text);
 create table if not exists teams(champ_id integer, id integer, n text);
 create table if not exists players(id serial primary key, champ_id integer, n text, a text, b text, lp text, tel text, ci text, pr text, dp text, tm integer, num text, img text);
 create table if not exists matches(id serial primary key, champ_id integer, j integer, d text, t text, h integer, a integer, gh integer, ga integer, f integer);
@@ -59,7 +59,7 @@ def get_state(admin):
             for p in pl: p['tel'] = ''
         gl = of(G, i)
         for g in gl: g['v'] = bool(g['v'])
-        s['champs'].append({'name': ch['name'], 'sub': ch['sub'], 'bases': ch['bases'], 'apertura': json.loads(ch['apertura']) if ch['apertura'] else None,
+        s['champs'].append({'name': ch['name'], 'sub': ch['sub'], 'bases': ch['bases'], 'apertura': json.loads(ch['apertura']) if ch['apertura'] else None, 'avisos': json.loads(ch['avisos']) if ch.get('avisos') else [],
             'teams': of(TM, i), 'players': pl, 'matches': ms, 'scorers': of(SC, i), 'gallery': gl})
     return s
 def ins(c, table, cols, data):
@@ -69,7 +69,7 @@ def _save(c, s):
     q(c, "insert into settings values('hero',%s) on conflict(k) do update set v=excluded.v", s.get('hero', ''))
     CH, TM, PL, MA, CA, SC, GA = [], [], [], [], [], [], []; mid = 0
     for k, ch in enumerate(s['champs'], 1):
-        CH.append((k, ch['name'], ch.get('sub', ''), ch.get('bases', ''), json.dumps(ch['apertura']) if ch.get('apertura') else None))
+        CH.append((k, ch['name'], ch.get('sub', ''), ch.get('bases', ''), json.dumps(ch['apertura']) if ch.get('apertura') else None, json.dumps(ch.get('avisos') or [], ensure_ascii=False)))
         TM += [(k, t['id'], t['n']) for t in ch['teams']]
         PL += [(k, p.get('n'), p.get('a', ''), p.get('b', ''), p.get('lp', ''), p.get('tel', ''), p.get('ci', ''), p.get('pr', ''), p.get('dp', ''), p.get('tm'), str(p.get('num', '')), p.get('img', '')) for p in ch['players']]
         for m in ch['matches']:
@@ -77,7 +77,7 @@ def _save(c, s):
             CA += [(mid, cd['p'], cd['tm'], cd['k'], cd.get('n', '')) for cd in m.get('cards', [])]
         SC += [(k, g['n'], g['tm'], g['g'], g.get('d') or '') for g in ch['scorers']]
         GA += [(k, g['u'], g.get('y', ''), g.get('m'), g.get('e', ''), 1 if g.get('v') else 0, g.get('t', '')) for g in ch['gallery']]
-    ins(c, 'championships', 'id,name,sub,bases,apertura', CH); ins(c, 'teams', 'champ_id,id,n', TM)
+    ins(c, 'championships', 'id,name,sub,bases,apertura,avisos', CH); ins(c, 'teams', 'champ_id,id,n', TM)
     ins(c, 'players', 'champ_id,n,a,b,lp,tel,ci,pr,dp,tm,num,img', PL); ins(c, 'matches', 'id,champ_id,j,d,t,h,a,gh,ga,f', MA)
     ins(c, 'cards', 'match_id,p,tm,k,n', CA); ins(c, 'scorers', 'champ_id,n,tm,g,d', SC); ins(c, 'gallery', 'champ_id,u,y,m,e,v,t', GA)
     q(c, "insert into settings values('ultimo_guardado',%s) on conflict(k) do update set v=excluded.v", datetime.datetime.now(datetime.timezone.utc).isoformat())
@@ -89,7 +89,7 @@ def init():
         q(c, 'select pg_advisory_xact_lock(4242)')   # evita que dos procesos creen/siembren a la vez
         q(c, SCHEMA)
         # si en Neon ya existían tablas de una versión anterior, agrega las columnas que falten (sin borrar datos)
-        COLS = {'settings': 'k text,v text', 'files': 'name text,mime text,data bytea', 'championships': 'name text,sub text,bases text,apertura text',
+        COLS = {'settings': 'k text,v text', 'files': 'name text,mime text,data bytea', 'championships': 'name text,sub text,bases text,apertura text,avisos text',
                 'teams': 'champ_id integer,id integer,n text', 'players': 'champ_id integer,n text,a text,b text,lp text,tel text,ci text,pr text,dp text,tm integer,num text,img text',
                 'matches': 'champ_id integer,j integer,d text,t text,h integer,a integer,gh integer,ga integer,f integer', 'cards': 'match_id integer,p text,tm integer,k text,n text',
                 'scorers': 'champ_id integer,n text,tm integer,g integer,d text', 'gallery': 'champ_id integer,u text,y text,m integer,e text,v integer,t text'}
