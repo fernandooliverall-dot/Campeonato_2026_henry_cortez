@@ -69,7 +69,7 @@ def _save(c, s):
     q(c, "insert into settings values('hero',%s) on conflict(k) do update set v=excluded.v", s.get('hero', ''))
     CH, TM, PL, MA, CA, SC, GA = [], [], [], [], [], [], []; mid = 0
     for k, ch in enumerate(s['champs'], 1):
-        CH.append((k, ch['name'], ch.get('sub', ''), ch.get('bases', ''), json.dumps(ch['apertura']) if ch.get('apertura') else None, json.dumps(ch.get('avisos') or [], ensure_ascii=False)))
+        CH.append((k, ch['name'], ch.get('sub', ''), ch.get('bases', ''), json.dumps(ch['apertura']) if ch.get('apertura') is not None else None, json.dumps(ch.get('avisos') or [], ensure_ascii=False)))
         TM += [(k, t['id'], t['n']) for t in ch['teams']]
         PL += [(k, p.get('n'), p.get('a', ''), p.get('b', ''), p.get('lp', ''), p.get('tel', ''), p.get('ci', ''), p.get('pr', ''), p.get('dp', ''), p.get('tm'), str(p.get('num', '')), p.get('img', '')) for p in ch['players']]
         for m in ch['matches']:
