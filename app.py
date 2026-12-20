@@ -18,7 +18,7 @@ create table if not exists files(name text primary key, mime text, data bytea);
 create table if not exists championships(id integer primary key, name text, sub text, bases text, apertura text, avisos text);
 create table if not exists teams(champ_id integer, id integer, n text);
 create table if not exists players(id serial primary key, champ_id integer, n text, a text, b text, lp text, tel text, ci text, pr text, dp text, tm integer, num text, img text);
-create table if not exists matches(id serial primary key, champ_id integer, j integer, d text, t text, h integer, a integer, gh integer, ga integer, f integer);
+create table if not exists matches(id serial primary key, champ_id integer, j integer, d text, t text, h integer, a integer, gh integer, ga integer, f integer, wo text);
 create table if not exists cards(id serial primary key, match_id integer, p text, tm integer, k text, n text);
 create table if not exists scorers(id serial primary key, champ_id integer, n text, tm integer, g integer, d text);
 create table if not exists gallery(id serial primary key, champ_id integer, u text, y text, m integer, e text, v integer, t text);
@@ -53,7 +53,7 @@ def get_state(admin):
         i = ch['id']; ms = []
         for m in M:
             if m['champ_id'] == i:
-                m = dict(m); mid = m.pop('id'); m.pop('champ_id'); m['f'] = bool(m['f']); m['cards'] = cards.get(mid, []); ms.append(m)
+                m = dict(m); mid = m.pop('id'); m.pop('champ_id'); m['f'] = bool(m['f']); m['wo'] = m.get('wo') or ''; m['cards'] = cards.get(mid, []); ms.append(m)
         pl = of(P, i)
         if not admin:
             for p in pl: p['tel'] = ''
@@ -73,12 +73,12 @@ def _save(c, s):
         TM += [(k, t['id'], t['n']) for t in ch['teams']]
         PL += [(k, p.get('n'), p.get('a', ''), p.get('b', ''), p.get('lp', ''), p.get('tel', ''), p.get('ci', ''), p.get('pr', ''), p.get('dp', ''), p.get('tm'), str(p.get('num', '')), p.get('img', '')) for p in ch['players']]
         for m in ch['matches']:
-            mid += 1; MA.append((mid, k, m['j'], m['d'], m['t'], m['h'], m['a'], m.get('gh'), m.get('ga'), 1 if m.get('f') else 0))
+            mid += 1; MA.append((mid, k, m['j'], m['d'], m['t'], m['h'], m['a'], m.get('gh'), m.get('ga'), 1 if m.get('f') else 0, m['wo'] if m.get('wo') in ('h', 'a') else ''))
             CA += [(mid, cd['p'], cd['tm'], cd['k'], cd.get('n', '')) for cd in m.get('cards', [])]
         SC += [(k, g['n'], g['tm'], g['g'], g.get('d') or '') for g in ch['scorers']]
         GA += [(k, g['u'], g.get('y', ''), g.get('m'), g.get('e', ''), 1 if g.get('v') else 0, g.get('t', '')) for g in ch['gallery']]
     ins(c, 'championships', 'id,name,sub,bases,apertura,avisos', CH); ins(c, 'teams', 'champ_id,id,n', TM)
-    ins(c, 'players', 'champ_id,n,a,b,lp,tel,ci,pr,dp,tm,num,img', PL); ins(c, 'matches', 'id,champ_id,j,d,t,h,a,gh,ga,f', MA)
+    ins(c, 'players', 'champ_id,n,a,b,lp,tel,ci,pr,dp,tm,num,img', PL); ins(c, 'matches', 'id,champ_id,j,d,t,h,a,gh,ga,f,wo', MA)
     ins(c, 'cards', 'match_id,p,tm,k,n', CA); ins(c, 'scorers', 'champ_id,n,tm,g,d', SC); ins(c, 'gallery', 'champ_id,u,y,m,e,v,t', GA)
     q(c, "insert into settings values('ultimo_guardado',%s) on conflict(k) do update set v=excluded.v", datetime.datetime.now(datetime.timezone.utc).isoformat())
 def save_state(s, c=None):
@@ -91,7 +91,7 @@ def init():
         # si en Neon ya existían tablas de una versión anterior, agrega las columnas que falten (sin borrar datos)
         COLS = {'settings': 'k text,v text', 'files': 'name text,mime text,data bytea', 'championships': 'name text,sub text,bases text,apertura text,avisos text',
                 'teams': 'champ_id integer,id integer,n text', 'players': 'champ_id integer,n text,a text,b text,lp text,tel text,ci text,pr text,dp text,tm integer,num text,img text',
-                'matches': 'champ_id integer,j integer,d text,t text,h integer,a integer,gh integer,ga integer,f integer', 'cards': 'match_id integer,p text,tm integer,k text,n text',
+                'matches': 'champ_id integer,j integer,d text,t text,h integer,a integer,gh integer,ga integer,f integer,wo text', 'cards': 'match_id integer,p text,tm integer,k text,n text',
                 'scorers': 'champ_id integer,n text,tm integer,g integer,d text', 'gallery': 'champ_id integer,u text,y text,m integer,e text,v integer,t text'}
         q(c, ';'.join('alter table %s add column if not exists %s' % (t, col) for t, cs in COLS.items() for col in cs.split(',')))
         if q(c, 'select count(*) n from championships').fetchone()['n'] == 0:
